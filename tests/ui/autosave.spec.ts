@@ -26,6 +26,7 @@ test("Un rapport hebdomadaire garde son année ISO et ses filtres à l’export"
 test("La liste et le calendrier répartissent le même temps sur deux jours", async ({ page }) => {
   await page.goto("/#timer");
   await page.getByRole("button", { name: /Emma Laurent/ }).click();
+  await expect(page.getByRole("button", { name: "Mon temps", exact: true })).toBeVisible();
   const state: Snapshot = await (await page.request.get("/api/state")).json();
   const [monday, tuesday] = weekDays(-1, state.serverNow);
   const response = await page.request.post("/api/entries", {
@@ -40,12 +41,13 @@ test("La liste et le calendrier répartissent le même temps sur deux jours", as
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0)).toContainText("00:30");
   await expect(rows.nth(1)).toContainText("00:30");
-  await page.getByRole("button", { name: "Calendrier", exact: true }).click();
+  await page.getByRole("button", { name: "Calendrier de pointage", exact: true }).click();
   await page.getByLabel("Plage horaire").selectOption("full");
   await page.getByLabel("Zoom du calendrier").selectOption("150");
   const blocks = page.locator(".calendar-entry").filter({ hasText: "Essai de minuit" });
   await expect(blocks).toHaveCount(2);
-  await expect(blocks.first()).toContainText("Plans d’exécution · Résidence Les Cèdres");
+  await expect(blocks.first().locator("b")).toHaveText("Plans d’exécution");
+  await expect(blocks.first().locator(".calendar-entry-context")).toContainText("Résidence Les Cèdres");
   await page.getByRole("button", { name: "Liste", exact: true }).click();
 });
 

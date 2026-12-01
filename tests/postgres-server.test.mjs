@@ -19,7 +19,7 @@ async function fixture(t, demo = true) {
   const pg = new PGlite(), orm = drizzle(pg);
   let app, disposed = 0;
   t.after(async () => { try { await app?.close(); } finally { await pg.close(); } });
-  assert.equal((await migrateDatabase({ drizzle: orm })).applied, 3);
+  assert.equal((await migrateDatabase({ drizzle: orm })).applied, 4);
   const store = await openPostgresStore({ drizzle: orm, close: async () => { disposed++; } });
   app = await createApplication({ store, demo });
   await new Promise((resolve, reject) => { app.server.once('error', reject); app.server.listen(0, '127.0.0.1', resolve); });
@@ -43,7 +43,78 @@ async function fixture(t, demo = true) {
   return { app, pg, orm, base, client, get disposed() { return disposed; } };
 }
 
-// Actual PostgreSQL SQL + full HTTP application. PGlite has a single connection;
+test('PostgreSQL HTTP : agrégat Softcar multi-personnes sans chrono actif', async t => {
+  const { client } = await fixture(t);
+  const admin = client(), emma = client(), lucas = client();
+  for (const [session, user_id] of [[admin, 'demo-alex'], [emma, 'demo-emma'], [lucas, 'demo-lucas']]) {
+    expect(await session.request('/api/demo-login', 'POST', { user_id }));
+  }
+  const { client: softcar } = expect(await admin.request('/api/clients', 'POST', { name: 'Softcar' }));
+  const { project } = expect(await admin.request('/api/projects', 'POST', { name: 'Projet Softcar', client_id: softcar.id }));
+  const route = '/api/softcar-progress?month=2026-03';
+  expect(await emma.request(route), 403);
+  expect(await emma.request('/api/entries', 'POST', manual({ project_id: project.id, start: '2026-03-28T22:00:00Z', end: '2026-03-29T04:00:00Z' })));
+  expect(await lucas.request('/api/entries', 'POST', manual({ project_id: project.id, start: '2026-03-30T07:00:00Z', end: '2026-03-30T08:00:00Z' })));
+  const { progress } = expect(await admin.request(route));
+  assert.equal(progress.totalSeconds, 7 * 3600);
+  assert.deepEqual(progress.weeks.slice(-2).map(week => week.seconds), [6 * 3600, 3600]);
+  const now = expect(await admin.request('/api/state')).serverNow;
+  const currentMonth = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', timeZone: 'Europe/Zurich' }).format(now);
+  const currentRoute = '/api/softcar-progress?month=' + currentMonth;
+  const baseline = expect(await admin.request(currentRoute)).progress.totalSeconds;
+  expect(await emma.request('/api/timer/start', 'POST', { project_id: project.id, expectedRunningId: null }));
+  assert.equal(expect(await admin.request(currentRoute)).progress.totalSeconds, baseline);
+});
+
+test('PostgreSQL HTTP : facturation interclients et événements indépendants du temps de travail', async t => {
+  const { client } = await fixture(t);
+  const admin = client(), member = client(), other = client();
+  for (const [session, user_id] of [[admin, 'demo-alex'], [member, 'demo-emma'], [other, 'demo-lucas']]) {
+    expect(await session.request('/api/demo-login', 'POST', { user_id }));
+  }
+  const route = '/api/billing-progress?month=2026-02';
+  expect(await member.request(route), 403);
+  const tasks = [];
+  for (const name of ['Softcar', 'Autre client facturé']) {
+    const { client: customer } = expect(await admin.request('/api/clients', 'POST', { name }));
+    const { project } = expect(await admin.request('/api/projects', 'POST', { client_id: customer.id, name: 'Étude' }));
+    const { task } = expect(await admin.request('/api/tasks', 'POST', { project_id: project.id, name: 'Mandat', assignees: ['demo-emma'], billed: true }));
+    tasks.push(task);
+    const day = name === 'Softcar' ? '11' : '12';
+    expect(await member.request('/api/entries', 'POST', manual({ task_id: task.id, project_id: project.id, start: `2026-02-${day}T08:00:00Z`, end: `2026-02-${day}T09:00:00Z` })));
+    expect(await member.request('/api/entries', 'POST', manual({ project_id: project.id, start: `2026-02-${day}T09:00:00Z`, end: `2026-02-${day}T10:00:00Z` })));
+  }
+  const initial = expect(await admin.request(route)).progress;
+  assert.equal(initial.totalSeconds, 7200);
+  assert.equal(initial.weeks.reduce((sum, week) => sum + week.targetMinutes, 0), 430 * 60);
+  const taskRoute = '/api/tasks/' + tasks[0].id;
+  expect(await admin.request(taskRoute, 'PATCH', { version: tasks[0].version, billed: false }));
+  expect(await admin.request(taskRoute, 'PATCH', { version: tasks[0].version, billed: true }), 409);
+  assert.equal(expect(await admin.request(route)).progress.totalSeconds, 3600);
+
+  const teamBefore = expect(await member.request('/api/team-leaves?includeRest=1&month=2026-02'));
+  const { me, workTime: workBefore } = expect(await member.request('/api/state'));
+  const eventsRoute = '/api/calendar-events';
+  const details = { title: 'Réunion chantier', start_date: '2026-02-28', end_date: '2026-03-01', start_time: '08:30' };
+  expect(await member.request(eventsRoute, 'POST', { ...details, start_time: '24:00' }), 400);
+  const { event } = expect(await member.request(eventsRoute, 'POST', details));
+  for (const month of ['2026-02', '2026-03']) {
+    const events = expect(await other.request(eventsRoute + '?month=' + month));
+    assert.equal(events[0].id, event.id);
+    assert.equal(events[0].author, me.name);
+  }
+  assert.deepEqual(expect(await member.request('/api/team-leaves?includeRest=1&month=2026-02')), teamBefore);
+  assert.deepEqual(expect(await member.request('/api/state')).workTime, workBefore);
+  assert.equal(expect(await admin.request(route)).progress.totalSeconds, 3600);
+  const itemRoute = eventsRoute + '/' + event.id;
+  expect(await other.request(itemRoute, 'DELETE', { version: event.version }), 403);
+  const updated = expect(await admin.request(itemRoute, 'PATCH', { title: 'Nouvel intitulé', version: event.version })).event;
+  expect(await member.request(itemRoute, 'DELETE', { version: event.version }), 409);
+  expect(await member.request(itemRoute, 'DELETE', { version: updated.version }));
+  assert.deepEqual(expect(await other.request(eventsRoute + '?month=2026-03')), []);
+});
+
+// PostgreSQL queries and the full HTTP application use a single PGlite connection;
 // parallel HTTP calls here do not replace a native pg pool concurrency test.
 test('PostgreSQL HTTP : stockage asynchrone, droits, catalogue, temps et journal', async t => {
   const env = await fixture(t), { app, pg, base, client } = env;

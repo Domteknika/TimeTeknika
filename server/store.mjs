@@ -23,7 +23,7 @@ export function openStore(path) {
     CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), csrf TEXT NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, version INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL REFERENCES users(id));
     CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, client_id TEXT NOT NULL REFERENCES clients(id), color TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL REFERENCES users(id), UNIQUE(name,client_id));
-    CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, name TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id), description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo','doing','done')), archived INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL REFERENCES users(id));
+    CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, name TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id), description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo','doing','done')), archived INTEGER NOT NULL DEFAULT 0, billed INTEGER NOT NULL DEFAULT 0 CHECK(billed IN (0,1)), version INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL REFERENCES users(id));
     CREATE TABLE IF NOT EXISTS assignments (task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id), PRIMARY KEY(task_id,user_id));
     CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), task_id TEXT REFERENCES tasks(id), project_id TEXT REFERENCES projects(id), description TEXT NOT NULL DEFAULT '', start INTEGER NOT NULL, end INTEGER, version INTEGER NOT NULL DEFAULT 1, deleted INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, CHECK(end IS NULL OR end >= start));
     CREATE UNIQUE INDEX IF NOT EXISTS one_running_per_user ON entries(user_id) WHERE end IS NULL AND deleted=0;
@@ -47,11 +47,27 @@ export function openStore(path) {
       id TEXT PRIMARY KEY, date TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
       kind TEXT NOT NULL CHECK(kind IN ('holiday','closure')), version INTEGER NOT NULL DEFAULT 1
     );
+    CREATE TABLE IF NOT EXISTS calendar_events (
+      id TEXT PRIMARY KEY, title TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL,
+      start_time TEXT, created_by TEXT NOT NULL REFERENCES users(id), version INTEGER NOT NULL DEFAULT 1,
+      CHECK(end_date >= start_date)
+    );
+    CREATE INDEX IF NOT EXISTS calendar_events_period ON calendar_events(start_date,end_date);
     PRAGMA user_version=1;`);
   if (db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'email')) {
     db.exec('ALTER TABLE users RENAME COLUMN email TO username');
   }
-  try { initializeJournal(db); } catch (error) { db.close(); throw error; }
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    if (!db.prepare('PRAGMA table_info(tasks)').all().some(column => column.name === 'billed')) {
+      db.exec(`ALTER TABLE tasks ADD COLUMN billed INTEGER NOT NULL DEFAULT 0 CHECK(billed IN (0,1));
+        UPDATE tasks SET billed=1 WHERE project_id IN (
+          SELECT p.id FROM projects p JOIN clients c ON c.id=p.client_id WHERE LOWER(c.name)='softcar'
+        );`);
+    }
+    db.exec('COMMIT');
+    initializeJournal(db);
+  } catch (error) { db.close(); throw error; }
   const all = (query, ...args) => db.prepare(query).all(...args);
   const one = (query, ...args) => db.prepare(query).get(...args);
   const run = (query, ...args) => db.prepare(query).run(...args);

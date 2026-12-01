@@ -18,7 +18,7 @@ export const IMPORT_TABLES = Object.freeze([
   descriptor('sessions', 'token,user_id,csrf,expires', 'token', ['expires']),
   descriptor('clients', 'id,name,version,created_by', 'id', ['version']),
   descriptor('projects', 'id,name,client_id,color,description,archived,version,created_by', 'id', ['version'], ['archived']),
-  descriptor('tasks', 'id,name,project_id,description,status,archived,version,created_by', 'id', ['version'], ['archived']),
+  descriptor('tasks', 'id,name,project_id,description,status,archived,billed,version,created_by', 'id', ['version'], ['archived', 'billed']),
   descriptor('assignments', 'task_id,user_id', 'task_id,user_id'),
   descriptor('entries', 'id,user_id,task_id,project_id,description,start,end,version,deleted,created_at,updated_at', 'id', ['start', 'end', 'version', 'created_at', 'updated_at'], ['deleted'], [], ['task_id', 'project_id', 'end']),
   descriptor('audit', 'id,actor,entity,entity_id,owner,action,before_json,after_json,at', 'id', ['at'], [], [], ['owner', 'before_json', 'after_json']),
@@ -28,6 +28,7 @@ export const IMPORT_TABLES = Object.freeze([
   descriptor('work_schedules', 'user_id,start_date,schedule,version', 'user_id,start_date', ['version'], [], ['schedule']),
   descriptor('leaves', 'id,user_id,start_date,end_date,start_part,end_part,exclusions,version', 'id', ['version'], [], ['exclusions']),
   descriptor('holidays', 'id,date,name,kind,version', 'id', ['version']),
+  descriptor('calendar_events', 'id,title,start_date,end_date,start_time,created_by,version', 'id', ['version'], [], [], ['start_time']),
 ]);
 const calendarTables = new Set(['work_schedules', 'leaves', 'holidays']);
 const byName = new Map(IMPORT_TABLES.map(table => [table.name, table]));
@@ -133,18 +134,22 @@ const references = [
   ['tasks', 'created_by', 'users'], ['assignments', 'task_id', 'tasks'], ['assignments', 'user_id', 'users'],
   ['entries', 'user_id', 'users'], ['entries', 'task_id', 'tasks'], ['entries', 'project_id', 'projects'],
   ['audit', 'actor', 'users'], ['audit', 'owner', 'users'], ['requests', 'user_id', 'users'], ['export_templates', 'user_id', 'users'],
-  ['work_schedules', 'user_id', 'users'], ['leaves', 'user_id', 'users'],
+  ['work_schedules', 'user_id', 'users'], ['leaves', 'user_id', 'users'], ['calendar_events', 'created_by', 'users'],
 ];
 
 function validateSchema(db) {
   const actual = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name").all().map(row => row.name);
   const legacy = !actual.some(table => calendarTables.has(table));
-  const tables = IMPORT_TABLES.filter(table => !legacy || !calendarTables.has(table.name));
+  const tables = IMPORT_TABLES.filter(table => (!legacy || !calendarTables.has(table.name)) &&
+    (table.name !== 'calendar_events' || actual.includes(table.name)));
   if (JSON.stringify(actual) !== JSON.stringify(tables.map(table => table.name).sort()))
     throw new Error('Source SQLite incompatible : tables manquantes ou supplémentaires.');
+  let hasBilled = false;
   for (const table of tables) {
     const columns = db.prepare(`PRAGMA table_info("${table.name}")`).all();
-    if (columns.length !== table.columns.length || columns.some(column => !table.columns.includes(column.name)))
+    if (table.name === 'tasks') hasBilled = columns.some(column => column.name === 'billed');
+    const expected = table.name === 'tasks' && !hasBilled ? table.columns.filter(column => column !== 'billed') : table.columns;
+    if (columns.length !== expected.length || columns.some(column => !expected.includes(column.name)))
       throw new Error(`Source SQLite incompatible : colonnes inattendues dans ${table.name}.`);
     const primary = columns.filter(column => column.pk).sort((a, b) => a.pk - b.pk).map(column => column.name);
     if (JSON.stringify(primary) !== JSON.stringify(table.keys)) throw new Error(`Source SQLite incompatible : clé primaire de ${table.name}.`);
@@ -153,7 +158,7 @@ function validateSchema(db) {
   if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Références SQLite invalides.');
   // Check actual relationships as well, even if a source constraint was removed.
   for (const [table, column, target] of references) {
-    if (legacy && calendarTables.has(table)) continue;
+    if (!actual.includes(table)) continue;
     if (db.prepare(`SELECT 1 FROM "${table}" child LEFT JOIN "${target}" parent ON child."${column}"=parent.id WHERE child."${column}" IS NOT NULL AND parent.id IS NULL LIMIT 1`).get())
       throw invalid(table, column, 'référence absente');
   }
@@ -161,7 +166,7 @@ function validateSchema(db) {
     if (db.prepare(`SELECT 1 FROM "${table}" GROUP BY ${columns} HAVING COUNT(*)>1 LIMIT 1`).get()) throw new Error(`Source SQLite incompatible : doublon dans ${table}.`);
   }
   if (db.prepare('SELECT 1 FROM entries WHERE "end" IS NULL AND deleted=0 GROUP BY user_id HAVING COUNT(*)>1 LIMIT 1').get()) throw new Error('Source SQLite incompatible : plusieurs chronos actifs pour une personne.');
-  return new Set(actual);
+  return { present: new Set(actual), hasBilled };
 }
 
 function validateCheckpoint(checkpoint) {
@@ -185,13 +190,17 @@ export async function openSqliteImportSource(sourcePath, { checkpoint = null } =
     await backup(original, join(directory, 'snapshot.sqlite'));
     original.close(); original = null;
     db = new DatabaseSync(join(directory, 'snapshot.sqlite'), { readOnly: true });
-    const present = validateSchema(db);
+    const { present, hasBilled } = validateSchema(db);
     function* rows(name) {
       if (closed) throw new Error('La copie SQLite est fermée.');
       const table = tableOf(name);
       if (!present.has(table.name)) return;
       const order = table.keys.map(column => `"${column}"${table.integers.includes(column) ? '' : ' COLLATE BINARY'}`).join(',');
-      const statement = db.prepare(`SELECT ${table.columns.map(column => `"${column}"`).join(',')} FROM "${table.name}" ORDER BY ${order}`);
+      const fields = table.columns.map(column => table.name === 'tasks' && column === 'billed' && !hasBilled
+        ? `EXISTS (SELECT 1 FROM projects p JOIN clients c ON c.id=p.client_id
+            WHERE p.id=tasks.project_id AND LOWER(c.name)='softcar') AS billed`
+        : `"${column}"`);
+      const statement = db.prepare(`SELECT ${fields.join(',')} FROM "${table.name}" ORDER BY ${order}`);
       statement.setReadBigInts(true);
       for (const row of statement.iterate()) yield normalizeRow(table, row);
     }

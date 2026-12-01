@@ -9,20 +9,20 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes, createHash } from 'node:crypto';
 import { passwordHash, passwordMatches } from './store.mjs';
 import { openApplicationStore, seedApplicationDemo } from './async-store.mjs';
-import { AppError, fail, id, text, instant, report, midnight, nextDate, dateInZone } from './domain.mjs';
+import { AppError, fail, id, text, instant, report, midnight, nextDate, dateInZone, billingProgress } from './domain.mjs';
 import { buildExport, exportPeriod, omitTaskStatus, validateExportConfig } from './exports.mjs';
 import { csvExport, xlsxExport, pdfExport, exportFilename } from './export-files.mjs';
 import { previewCatalogDeletion, deleteCatalogItem } from './catalog-delete.mjs';
 import { PROJECT_COLORS } from '../public/project-colors.js';
 import { APP_VERSION } from '../public/release.js';
 import { requestContext } from './journal.mjs';
-import { changeHoliday, changeLeave, saveWorkSchedule, teamLeaveMonth, workTimeSnapshot } from './work-time.mjs';
+import { changeCalendarEvent, changeHoliday, changeLeave, saveWorkSchedule, teamCalendarEvents, teamLeaveMonth, workTimeSnapshot } from './work-time.mjs';
 const diagnosticPaths = new Set(['/health', '/api/info', '/api/setup', '/api/login', '/api/demo-login', '/api/state', '/api/events', '/api/logout', '/api/reports', '/api/exports/preview', '/api/exports/download', '/api/export-templates', '/api/account/password', '/api/clients', '/api/projects', '/api/tasks', '/api/timer/start', '/api/timer/stop', '/api/entries', '/api/preferences', '/api/users', '/api/journal', '/api/journal/verify']);
 function diagnosticRoute(path) {
-  if (path === '/api/team-leaves') return path;
+  if (['/api/team-leaves', '/api/softcar-progress', '/api/billing-progress', '/api/calendar-events'].includes(path)) return path;
   if (diagnosticPaths.has(path)) return path;
   if (['/api/work-schedule', '/api/leaves', '/api/holidays'].includes(path)) return path;
-  if (/^\/api\/(leaves|holidays)\/[^/]+$/.test(path)) return path.replace(/\/[^/]+$/, '/:id');
+  if (/^\/api\/(leaves|holidays|calendar-events)\/[^/]+$/.test(path)) return path.replace(/\/[^/]+$/, '/:id');
   const match = path.match(/^\/api\/(users|clients|projects|tasks|entries|export-templates)\/[^/]+(\/(?:history|restore|password|username|role|deletion-preview))?$/);
   return match ? `/api/${match[1]}/:id${match[2] ?? ''}` : '/unknown';
 }
@@ -442,6 +442,17 @@ export async function createApplication({
           return json(res, 200, await readAuthorized(req, user, session,
             () => teamLeaveMonth(store, url.searchParams.get('month'), url.searchParams.get('includeRest') === '1')));
         }
+        if (path === '/api/calendar-events' && method === 'GET') {
+          return json(res, 200, await readAuthorized(req, user, session,
+            () => teamCalendarEvents(store, url.searchParams.get('month'))));
+        }
+        if (['/api/softcar-progress', '/api/billing-progress'].includes(path) && method === 'GET') {
+          const progress = await readAuthorized(req, user, session, async () => {
+            if (!['manager', 'admin'].includes(user.role)) fail(403, 'Le suivi de facturation est réservé aux responsables.');
+            return billingProgress(store, url.searchParams.get('month'), path === '/api/softcar-progress');
+          });
+          return json(res, 200, { progress });
+        }
         if ((path === '/api/journal' || path === '/api/journal/verify') && method === 'GET') {
           const output = await readAuthorized(req, user, session, async () => {
             if (!['manager', 'admin'].includes(user.role)) fail(403, 'Le journal est réservé aux responsables.');
@@ -659,10 +670,10 @@ export async function createApplication({
         const data = await body(req);
         const output = await mutate(req, user, data, async () => {
           if (path === '/api/work-schedule' && method === 'POST') return saveWorkSchedule(store, user, data);
-          const calendarRoute = path.match(/^\/api\/(leaves|holidays)(?:\/([^/]+))?$/);
+          const calendarRoute = path.match(/^\/api\/(leaves|holidays|calendar-events)(?:\/([^/]+))?$/);
           if (calendarRoute && (calendarRoute[2] ? ['PATCH', 'DELETE'].includes(method) : method === 'POST')) {
             const [, collection, item] = calendarRoute;
-            const change = collection === 'leaves' ? changeLeave : changeHoliday;
+            const change = { leaves: changeLeave, holidays: changeHoliday, 'calendar-events': changeCalendarEvent }[collection];
             return change(store, user, method, item, data);
           }
           if (/^\/api\/(tasks|projects|clients)\/[^/]+$/.test(path) && method === "DELETE") {
@@ -739,6 +750,14 @@ export async function createApplication({
               version(old, data);
               old.assignees = (await all("SELECT user_id FROM assignments WHERE task_id=?", old.id)).map(x => x.user_id);
             }
+            if (data.billed !== undefined && typeof data.billed !== 'boolean') fail(400, 'Statut de facturation invalide.');
+            const billed = data.billed ?? Boolean(old?.billed);
+            if (old && data.billed !== undefined && Object.keys(data).every(key => key === 'billed' || key === 'version')) {
+              await run('UPDATE tasks SET billed=?,version=version+1 WHERE id=?', billed, old.id);
+              const task = { ...(await exists('tasks', old.id)), assignees: old.assignees };
+              await store.audit(user, 'task', old.id, 'update', old, task);
+              return { task };
+            }
             const tid = old?.id ?? id(),
               project = await exists('projects', data.project_id ?? old?.project_id ?? '');
             if (project.archived) fail(400, 'Réactivez le projet avant de modifier ses tâches.');
@@ -752,7 +771,8 @@ export async function createApplication({
             for (const uid of assignees) if (!(await one("SELECT 1 FROM users WHERE id=? AND active=true", uid)) && !(old?.assignees.includes(uid) && (await one("SELECT 1 FROM users WHERE id=?", uid)))) fail(400, 'Une personne affectée est inactive ou introuvable.');
             const archived = data.archived === undefined ? !!old?.archived : !!data.archived;
             if (archived && (await one("SELECT 1 FROM entries WHERE task_id=? AND \"end\" IS NULL AND deleted=false", tid))) fail(409, 'Un chrono est encore actif sur cette tâche.');
-            if (old) await run("UPDATE tasks SET name=?,description=?,project_id=?,status=?,archived=?,version=version+1 WHERE id=?", name, description, project.id, status, archived, tid);else await run("INSERT INTO tasks(id,name,project_id,description,status,archived,created_by) VALUES (?,?,?,?,?,?,?)", tid, name, project.id, description, status, archived, user.id);
+            if (old) await run('UPDATE tasks SET name=?,description=?,project_id=?,status=?,archived=?,billed=?,version=version+1 WHERE id=?', name, description, project.id, status, archived, billed, tid);
+            else await run('INSERT INTO tasks(id,name,project_id,description,status,archived,billed,created_by) VALUES (?,?,?,?,?,?,?,?)', tid, name, project.id, description, status, archived, billed, user.id);
             await run("DELETE FROM assignments WHERE task_id=?", tid);
             for (const uid of assignees) await run("INSERT INTO assignments(task_id,user_id) VALUES (?,?)", tid, uid);
             const task = {
@@ -869,6 +889,10 @@ export async function createApplication({
             if (data.calendarFit !== undefined) {
               if (typeof data.calendarFit !== 'boolean') fail(400, 'Ajustement du calendrier invalide.');
               allowed.calendarFit = data.calendarFit;
+            }
+            if (data.calendarOverviewPosition !== undefined) {
+              if (!['above', 'below'].includes(data.calendarOverviewPosition)) fail(400, 'Position des compteurs invalide.');
+              allowed.calendarOverviewPosition = data.calendarOverviewPosition;
             }
             if (data.weeklyTargetMinutes !== undefined) {
               if (data.weeklyTargetMinutes !== null && (!Number.isInteger(data.weeklyTargetMinutes) || data.weeklyTargetMinutes < 0 || data.weeklyTargetMinutes > 10080)) fail(400, 'L’objectif hebdomadaire doit être compris entre 0 et 168 heures.');

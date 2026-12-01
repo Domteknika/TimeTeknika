@@ -1,5 +1,6 @@
 import { SaveStatus, useEntrySaves } from "@/components/entry-autosave";
 import { LiveDuration } from "@/components/live-duration";
+import { BillingProgress } from "@/components/softcar-progress";
 import { useState, useEffect, useRef, useMemo, useSyncExternalStore } from "react";
 import {
   Plus,
@@ -17,6 +18,7 @@ import {
 import { toast } from "sonner";
 import { useWorkspace, useNow } from "@/lib/app-context";
 import type { Entry, Snapshot } from "@/lib/types";
+import { canViewTeam } from "@/lib/roles";
 import { layoutCalendarDay } from "@/lib/calendar-layout";
 import { emptyWorkTime, workMinutesLabel } from "@/lib/work-time";
 import { weekday, workCalendar, type Leave } from "../../public/work-schedule.js";
@@ -230,6 +232,7 @@ export function TimePage({ unclassified = false }: { unclassified?: boolean }) {
   const showCalendar = !unclassified && view === "calendar";
   const dailyCalendar = showCalendar && mobile;
   const today = dayKey(now);
+  const showBilling = !unclassified && canViewTeam(state.me.role);
   const viewedDay = calendarDay ?? today;
   const days = dailyCalendar ? [viewedDay] : weekDays(offset, now);
   const current = weekDays(0, now);
@@ -399,25 +402,8 @@ export function TimePage({ unclassified = false }: { unclassified?: boolean }) {
     if (dailyCalendar) setCalendarDay(null);
     else setOffset(0);
   };
-  return (
-    <>
-      <PageHeading
-        title={
-          unclassified
-            ? "Un peu d’ordre dans vos temps."
-            : "Votre temps, en perspective."
-        }
-        description={
-          unclassified
-            ? "Retrouvez vos activités sans tâche et donnez-leur un projet."
-            : "Gardez le fil de votre journée. Chaque minute compte."
-        }
-      >
-        <Button variant="outline" onClick={() => setEdit({})}>
-          <Plus />
-          Ajouter du temps
-        </Button>
-      </PageHeading>
+  const overview = (
+    <div key="overview" className={showCalendar ? "time-overview" : "contents"}>
       <section className="summary-grid" aria-label="Résumé de mon temps">
         <div>
           <span>Aujourd’hui</span>
@@ -464,8 +450,15 @@ export function TimePage({ unclassified = false }: { unclassified?: boolean }) {
           <small className={balanceClass(previous)}>{balanceLabel(previous)}</small>
         </div>
       </section>
-      <Card className={"timer-card " + (running ? "is-running" : "")}>
-        <div className="flex min-w-0 flex-1 flex-col gap-3">
+      {showBilling ? <BillingProgress key={state.me.id} today={today} revision={state.reportRevision} /> : null}
+    </div>
+  );
+  const addTime = <Button variant="outline" onClick={() => setEdit({})}><Plus /> Ajouter du temps</Button>;
+  const saveCalendarSettings = (data: Parameters<typeof preference>[0]) =>
+    void preference(data).catch((failure: Error) => toast.error(failure.message));
+  const timer = (
+      <Card key="timer" className={"timer-card " + (running ? "is-running" : "")}>
+        <div className="timer-fields flex min-w-0 flex-1 flex-col gap-3">
           <Input
             aria-label="Description du chrono"
             placeholder="Sur quoi travaillez-vous ?"
@@ -483,7 +476,7 @@ export function TimePage({ unclassified = false }: { unclassified?: boolean }) {
             onCreateTask={() => setCreateTask(true)}
             onChange={selectClassification}
           />
-          {running && <SaveStatus draftKey={draftKey} entry={running} />}
+          {running && <div className="timer-save-status"><SaveStatus draftKey={draftKey} entry={running} /></div>}
         </div>
         <div className="timer-actions">
           <div>
@@ -522,8 +515,9 @@ export function TimePage({ unclassified = false }: { unclassified?: boolean }) {
           )}
         </div>
       </Card>
-      <ErrorMessage message={error} />
-      <div className="section-toolbar">
+  );
+  const toolbar = (
+      <div key="toolbar" className="section-toolbar">
         <div className="flex flex-wrap items-center gap-2">
           {unclassified ? (
             <h2>{visible.length} temps à classer</h2>
@@ -571,28 +565,45 @@ export function TimePage({ unclassified = false }: { unclassified?: boolean }) {
           )}
         </div>
         {!unclassified && (
-          <div className="segmented">
-            <Button
-              variant={view === "list" ? "secondary" : "ghost"}
-              size="sm"
-              onClick={() => changeView("list")}
-            >
-              <List />
-              Liste
-            </Button>
-            <Button
-              variant={view === "calendar" ? "secondary" : "ghost"}
-              size="sm"
-              onClick={() => changeView("calendar")}
-            >
-              <CalendarDays />
-              Calendrier
-            </Button>
+          <div className="time-view-actions">
+            {showCalendar && <div className="calendar-settings">
+              {!dailyCalendar && <NativeSelect label="Jours affichés" value={String(prefs.calendarDays ?? 5)}
+                onChange={v => saveCalendarSettings({ calendarDays: Number(v) })} options={[["5", "5 jours"], ["7", "7 jours"]]} />}
+              <NativeSelect label="Plage horaire" value={prefs.calendarRange ?? "workday"}
+                onChange={v => saveCalendarSettings({ calendarRange: v as "full" | "workday" | "extended" })}
+                options={[["workday", "7 h – 18 h"], ["extended", "8 h – 20 h"], ["full", "24 heures"]]} />
+              <NativeSelect label="Zoom du calendrier" value={prefs.calendarFit !== false ? "fit" : String(prefs.calendarZoom ?? 75)}
+                onChange={v => saveCalendarSettings(v === "fit" ? { calendarFit: true } : { calendarFit: false, calendarZoom: Number(v) })}
+                options={[["fit", "Ajuster"], ...[50, 75, 100, 125, 150, 200].map((v): [string, string] => [String(v), v + " %"])]} />
+            </div>}
+            <div className="segmented">
+              <Button
+                variant={view === "list" ? "secondary" : "ghost"}
+                size="sm"
+                aria-pressed={view === "list"}
+                onClick={() => changeView("list")}
+              >
+                <List />
+                Liste
+              </Button>
+              <Button
+                variant={view === "calendar" ? "secondary" : "ghost"}
+                size="sm"
+                aria-pressed={view === "calendar"}
+                onClick={() => changeView("calendar")}
+                aria-label="Calendrier de pointage"
+              >
+                <CalendarDays />
+                Calendrier
+              </Button>
+            </div>
           </div>
         )}
       </div>
-      {showCalendar ? (
+  );
+  const period = showCalendar ? (
         <TimeCalendar
+          key="calendar"
           entries={visible}
           days={days}
           daily={dailyCalendar}
@@ -606,7 +617,7 @@ export function TimePage({ unclassified = false }: { unclassified?: boolean }) {
           }
         />
       ) : (
-        <Card className="gap-0 overflow-hidden py-0">
+        <Card key="list" className="gap-0 overflow-hidden py-0">
           {!groups.length ? (
             <Empty
               title={
@@ -645,7 +656,27 @@ export function TimePage({ unclassified = false }: { unclassified?: boolean }) {
               ))
           )}
         </Card>
+  );
+  const timerControls = [timer, <ErrorMessage key="timer-error" message={error} />];
+  const content = showCalendar
+    ? [...timerControls, ...(prefs.calendarOverviewPosition === "above" ? [overview, toolbar, period] : [toolbar, period, overview])]
+    : [overview, ...timerControls, toolbar, period];
+  return (
+    <div className={showCalendar ? "time-calendar-page" : "contents"}>
+      {showCalendar ? (
+        <div className="time-calendar-heading">
+          <h1>Votre temps, en perspective.</h1>
+          {addTime}
+        </div>
+      ) : (
+        <PageHeading
+          title={unclassified ? "Un peu d’ordre dans vos temps." : "Votre temps, en perspective."}
+          description={unclassified ? "Retrouvez vos activités sans tâche et donnez-leur un projet." : "Gardez le fil de votre journée. Chaque minute compte."}
+        >
+          {addTime}
+        </PageHeading>
       )}
+      {content}
       {createTask && (
         <CatalogEditor
           kind="tasks"
@@ -684,7 +715,7 @@ export function TimePage({ unclassified = false }: { unclassified?: boolean }) {
           </p>}
         </Modal>
       )}
-    </>
+    </div>
   );
 }
 function TimeCalendar({
@@ -708,10 +739,12 @@ function TimeCalendar({
   timerBusy: boolean;
   onCreate: (start: string, end: string) => void;
 }) {
-  const { state, preference } = useWorkspace(),
+  const { state } = useWorkspace(),
     prefs = state.me.preferences;
   const now = useNow(entries.some(e => e.end === null) ? 1000 : 60000);
   const container = useRef<HTMLDivElement>(null);
+  const touchedEntry = useRef<{ key: string; pointer: number; x: number; y: number } | null>(null);
+  const pendingTap = useRef<number | undefined>(undefined);
   const [height, setHeight] = useState(620);
   const [headerHeight, setHeaderHeight] = useState(62);
   const [drag, setDrag] = useState<{
@@ -731,6 +764,7 @@ function TimeCalendar({
     if (header) observer.observe(header);
     return () => observer.disconnect();
   }, []);
+  useEffect(() => () => window.clearTimeout(pendingTap.current), []);
   const min = prefs.calendarRange === "full" ? 0 : prefs.calendarRange === "extended" ? 8 : 7,
     max = prefs.calendarRange === "full" ? 24 : prefs.calendarRange === "extended" ? 20 : 18;
   const scale =
@@ -739,8 +773,7 @@ function TimeCalendar({
       : (prefs.calendarZoom ?? 75);
   const shown = days.slice(0, prefs.calendarDays === 7 ? 7 : 5),
     today = dayKey(now);
-  const save = (data: Parameters<typeof preference>[0]) =>
-    void preference(data).catch((e) => toast.error(e.message));
+  const laneWidth = daily ? 120 : 104;
   const hour = (ms: number) => {
     const [h, m, s] = clockTime(ms, true).split(":").map(Number);
     return h + m / 60 + s / 3600;
@@ -755,10 +788,12 @@ function TimeCalendar({
         topHour: entry.start <= from ? 0 : hour(entry.start),
         endHour: (entry.end ?? now) >= to ? 24 : hour(entry.end ?? now),
       }));
+    const blocks = layoutCalendarDay(segments, scale, min, max);
     return {
       day,
       total: weeklyProgress(entries, from, to, null, now).seconds,
-      ...layoutCalendarDay(segments, scale, min, max, daily ? 18 : 14),
+      blocks,
+      minWidth: blocks.reduce((width, block) => Math.max(width, block.columns * laneWidth), daily ? 0 : 128),
     };
   });
   const minute = (event: React.PointerEvent<HTMLElement>) =>
@@ -767,65 +802,12 @@ function TimeCalendar({
       scale) *
       60;
   return (
-    <Card className="gap-0 overflow-hidden py-0">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
-        <p className="text-xs text-muted-foreground">
-          {daily
-            ? "Touchez un bloc pour le modifier, ▶ pour relancer, ou une zone libre pour ajouter du temps."
-            : "Cliquez sur un bloc pour le modifier, sur ▶ pour relancer. Glissez sur une zone libre pour ajouter du temps."}
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {!daily && (
-            <NativeSelect
-              label="Jours affichés"
-              value={String(prefs.calendarDays ?? 5)}
-              onChange={(v) => save({ calendarDays: Number(v) })}
-              options={[
-                ["5", "5 jours"],
-                ["7", "7 jours"],
-              ]}
-            />
-          )}
-          <NativeSelect
-            label="Plage horaire"
-            value={prefs.calendarRange ?? "workday"}
-            onChange={(v) => save({ calendarRange: v as "full" | "workday" | "extended" })}
-            options={[
-              ["workday", "7 h – 18 h"],
-              ["extended", "8 h – 20 h"],
-              ["full", "24 heures"],
-            ]}
-          />
-          <NativeSelect
-            label="Zoom du calendrier"
-            value={
-              prefs.calendarFit !== false
-                ? "fit"
-                : String(prefs.calendarZoom ?? 75)
-            }
-            onChange={(v) =>
-              save(
-                v === "fit"
-                  ? { calendarFit: true }
-                  : { calendarFit: false, calendarZoom: Number(v) },
-              )
-            }
-            options={[
-              ["fit", "Ajuster"],
-              ...([50, 75, 100, 125, 150, 200].map((v) => [
-                String(v),
-                v + " %",
-              ]) as [string, string][]),
-            ]}
-          />
-        </div>
-      </div>
-      <div ref={container} className="calendar-scroll">
+    <Card className="min-w-0 gap-0 overflow-hidden py-0">
+      <div ref={container} className="calendar-scroll" role="region" aria-label="Calendrier de pointage" tabIndex={0}>
         <div
           className={"calendar-grid" + (daily ? " daily" : "")}
           style={{
-            gridTemplateColumns:
-              "50px repeat(" + shown.length + ", minmax(115px, 1fr))",
+            gridTemplateColumns: ["46px", ...columns.map(({ minWidth }) => `minmax(${minWidth}px, 1fr)`)].join(" "),
           }}
         >
           <div className="calendar-corner" />
@@ -846,7 +828,7 @@ function TimeCalendar({
               </span>
             ))}
           </div>
-          {columns.map(({ day, blocks, markers }) => {
+          {columns.map(({ day, blocks }) => {
             const selected =
               drag?.day === day
                 ? calendarSelection(
@@ -894,37 +876,18 @@ function TimeCalendar({
                   );
                 }}
               >
-                {markers.map((entry) => {
-                  const { color, editLabel } = calendarActivity(entry, state, now, day, true);
-                  return (
-                    <button
-                      key={entry.key}
-                      type="button"
-                      className="calendar-short-mark"
-                      style={{
-                        top: entry.top,
-                        height: entry.height,
-                        left: `calc(${(entry.column * 100) / entry.columns}% + 1px)`,
-                        width: `max(1px, ${(entry.span * 100) / entry.columns}% - 2px)`,
-                        backgroundColor: color,
-                      }}
-                      title={editLabel}
-                      aria-label={editLabel}
-                      onClick={() => onEdit(entry)}
-                    />
-                  );
-                })}
                 {blocks.map((entry) => {
-                  const { color, label, timing, resumeLabel, editLabel } = calendarActivity(entry, state, now, day);
+                  const { color, title, context, timing, resumeLabel, editLabel } = calendarActivity(entry, state, now, day, entry.compact);
+                  const stagger = entry.compact && entry.column > 0 ? 10 : 0;
                   return (
                     <div
                       key={entry.key}
-                      className={"calendar-block" + (entry.end === null ? " active" : "")}
+                      className={"calendar-block" + (entry.compact ? " is-compact" : "") + (entry.end === null ? " active" : "")}
                       style={{
                         top: entry.top,
                         height: entry.height,
-                        left: `calc(${(entry.column * 100) / entry.columns}% + 3px)`,
-                        width: `calc(${(entry.span * 100) / entry.columns}% - 6px)`,
+                        left: `calc(${(entry.column * 100) / entry.columns}% + 3px - ${stagger}px)`,
+                        width: `calc(${(entry.span * 100) / entry.columns}% - 6px + ${stagger}px)`,
                         background: `color-mix(in srgb, ${color} 16%, white)`,
                         borderColor: color,
                       }}
@@ -934,13 +897,32 @@ function TimeCalendar({
                         className={"calendar-entry" + (resumeLabel ? " can-resume" : "")}
                         title={editLabel}
                         aria-label={editLabel}
-                        onClick={() => onEdit(entry)}
+                        onPointerDown={event => {
+                          if (event.pointerType === "touch" && event.isPrimary) {
+                            window.clearTimeout(pendingTap.current);
+                            touchedEntry.current = { key: entry.key, pointer: event.pointerId, x: event.clientX, y: event.clientY };
+                          }
+                        }}
+                        onPointerCancel={() => { touchedEntry.current = null; }}
+                        onPointerUp={event => {
+                          const touch = touchedEntry.current;
+                          touchedEntry.current = null;
+                          if (touch?.key === entry.key && touch.pointer === event.pointerId &&
+                            Math.hypot(event.clientX - touch.x, event.clientY - touch.y) < 8) {
+                            // After a swipe, the browser can suppress the native click for the next tap.
+                            pendingTap.current = window.setTimeout(() => onEdit(entry), 350);
+                          }
+                        }}
+                        onClick={() => {
+                          window.clearTimeout(pendingTap.current);
+                          onEdit(entry);
+                        }}
                       >
-                        <b>{label}</b>
-                        {entry.description && <small className="block truncate">{entry.description}</small>}
-                        <span className="calendar-entry-time">{timing}</span>
+                        <b>{title}</b>
+                        {!entry.compact && context && <small className="calendar-entry-context">{context}</small>}
+                        {!entry.compact && <span className="calendar-entry-time">{timing}</span>}
                       </button>
-                      {resumeLabel && (
+                      {!entry.compact && resumeLabel && (
                         <button
                           type="button"
                           className="calendar-entry-resume"
@@ -1006,6 +988,8 @@ function calendarActivity(entry: Entry, state: Snapshot, now: number, day: strin
   const canContinue = resumable(entry, state);
   const classification = [task?.name || "À classer", project?.name].filter(Boolean).join(" · ");
   const label = entry.description ? entry.description + " · " + classification : classification;
+  const title = task?.name || entry.description || project?.name || "À classer";
+  const context = [...new Set([entry.description, project?.name])].filter(value => value && value !== title).join(" · ");
   const start = Math.max(entry.start, midnight(day));
   const end = Math.min(entry.end ?? now, midnight(shiftDay(day, 1)));
   const seconds = Math.max(0, (end - start) / 1000);
@@ -1013,7 +997,7 @@ function calendarActivity(entry: Entry, state: Snapshot, now: number, day: strin
   const elapsedTime = showSeconds ? shortDuration(seconds) : duration(seconds);
   const timing = `${startTime} · ${elapsedTime}`;
   return {
-    color: project?.color ?? "#aaa", label: classification, timing,
+    color: project?.color ?? "#aaa", title, context, timing,
     resumeLabel: canContinue ? `Relancer le chrono · ${label} · ${timing}` : undefined,
     editLabel: `${entry.end === null ? "Modifier le chrono en cours" : "Modifier ce temps"} · ${label} · ${timing}`,
   };

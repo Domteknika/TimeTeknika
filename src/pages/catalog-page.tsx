@@ -37,6 +37,7 @@ import {
   DeleteCatalog,
   EntryEditor,
   EntryHistory,
+  billingOptions,
   type CatalogKind,
 } from "@/components/editors";
 import { EntryList } from "./time-page";
@@ -60,6 +61,17 @@ const labels = {
 export function CatalogPage({ kind }: { kind: CatalogKind }) {
   const { state, mutate } = useWorkspace();
   const now = useNow();
+  const [billingPending, setBillingPending] = useState<string[]>([]);
+  const changeBilling = async (task: Task, value: string) => {
+    setBillingPending(ids => [...ids, task.id]);
+    try {
+      await mutate("/api/tasks/" + task.id, "PATCH", { billed: value === "1", version: task.version });
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setBillingPending(ids => ids.filter(id => id !== task.id));
+    }
+  };
   const [query, setQuery] = useState(""),
     [client, setClient] = useState(""),
     [project, setProject] = useState(""),
@@ -289,6 +301,7 @@ export function CatalogPage({ kind }: { kind: CatalogKind }) {
                   {kind === "tasks" ? "Équipe" : "Projets / tâches"}
                 </TableHead>
                 <TableHead>Temps</TableHead>
+                {kind === "tasks" && <TableHead>Facturation</TableHead>}
                 <TableHead className="text-right pr-5">Actions</TableHead>
               </TableRow>
             </TableHeader>
@@ -371,6 +384,11 @@ export function CatalogPage({ kind }: { kind: CatalogKind }) {
                     <TableCell className="font-mono tabular-nums">
                       {duration(total(item))}
                     </TableCell>
+                    {task && <TableCell>
+                      <NativeSelect label={"Facturation · " + task.name} options={billingOptions}
+                        value={task.billed ? "1" : "0"} disabled={billingPending.includes(task.id)}
+                        onChange={value => void changeBilling(task, value)} />
+                    </TableCell>}
                     <TableCell>
                       <div className="flex justify-end gap-1">
                         {kind !== "clients" && (

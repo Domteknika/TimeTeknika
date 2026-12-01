@@ -313,16 +313,19 @@ export function NativeSelect({
   onChange,
   options,
   name,
+  disabled,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   options: [string, string][];
   name?: string;
+  disabled?: boolean;
 }) {
   return (
     <select
       name={name}
+      disabled={disabled}
       aria-label={label}
       value={value}
       onChange={(e) => onChange(e.target.value)}

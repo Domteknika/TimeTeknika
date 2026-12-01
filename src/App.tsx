@@ -53,7 +53,7 @@ function preloadPage(page: string) {
 const navigation = [
   ["timer", "Mon temps", Clock3],
   ["unclassified", "À classer", Inbox],
-  ["leaves", "Congés", CalendarDays],
+  ["leaves", "Calendrier", CalendarDays],
   ["tasks", "Tâches", ListTodo],
   ["projects", "Projets", FolderOpen],
   ["clients", "Clients", UsersRound],

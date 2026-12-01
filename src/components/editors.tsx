@@ -23,11 +23,13 @@ import {
   Field,
   Choice,
   ErrorMessage,
+  NativeSelect,
 } from "./shared";
 import { SaveStatus, useEntrySaves } from "./entry-autosave";
 import type { EntryFields } from "@/lib/entry-saves";
 import { Classification } from "./classification";
 export type CatalogKind = "clients" | "projects" | "tasks";
+export const billingOptions: [string, string][] = [["1", "Facturée"], ["0", "Non facturée"]];
 const names = { clients: "client", projects: "projet", tasks: "tâche" };
 export function CatalogEditor({
   kind,
@@ -50,6 +52,7 @@ export function CatalogEditor({
   );
   const [color, setColor] = useState(project?.color ?? PROJECT_COLORS[0].value);
   const [assignees, setAssignees] = useState(task?.assignees ?? [state.me.id]);
+  const [billing, setBilling] = useState(task?.billed ? "1" : "0");
   return (
     <Modal
       title={kind === "tasks"
@@ -75,6 +78,7 @@ export function CatalogEditor({
               project_id: parent,
               description: f.get("description"),
               assignees,
+              billed: billing === "1",
             });
           const result = await mutate<{ task?: Task }>(
             "/api/" + kind + (item ? "/" + item.id : ""),
@@ -143,6 +147,9 @@ export function CatalogEditor({
             </div>
           </Field>
         )}
+        {kind === "tasks" && <Field label="Facturation">
+          <NativeSelect label="Facturation" options={billingOptions} value={billing} onChange={setBilling} />
+        </Field>}
         {kind === "tasks" && (
           <Field label="Personnes affectées">
             <div className="grid gap-2">
@@ -290,7 +297,7 @@ export function EntryEditor({
               onChange={e => edit({ description: e.target.value })} autoFocus />
           </Field>
           <div className="grid gap-2">
-            <Classification showLabels taskId={form.task_id ?? ""} projectId={form.project_id ?? ""}
+            <Classification showLabels showBillingStatus taskId={form.task_id ?? ""} projectId={form.project_id ?? ""}
               originalTaskId={entry?.task_id} onChange={(task, project) => edit({ task_id: task || null, project_id: project || null })} />
             <Button type="button" variant="link" className="justify-start px-0" onClick={() => setCreateTask(true)}>
               + Créer une tâche

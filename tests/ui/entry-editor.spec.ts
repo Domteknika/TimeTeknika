@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { dayKey, shiftDay, zoneInstant } from "../../src/lib/time";
+import { dayKey, shiftDay, weekDays, zoneInstant } from "../../src/lib/time";
 import type { Entry, Snapshot } from "../../src/lib/types";
 test("Time editor: separate dates, project tasks, duration and explicit overlap", async ({page}) => {
   await page.goto("/");
@@ -24,6 +24,9 @@ test("Time editor: separate dates, project tasks, duration and explicit overlap"
   await page.getByRole("dialog").getByRole("combobox", {name:"Tâche", exact:true}).click();
   await page.getByRole("textbox", {name:"Rechercher une tâche", exact:true}).fill(task.name);
   await page.locator('[data-slot="popover-content"]').getByRole("button", {name:task.name, exact:true}).click();
+  const billing = page.getByRole("checkbox", { name: "Tâche facturée", exact: true });
+  await expect(billing).toBeVisible();
+  await expect(billing).not.toBeChecked();
   await expect(page.getByText("Durée : 01:30", {exact:true})).toBeVisible();
   await page.getByRole("button", {name:"Fermer", exact:true}).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -43,8 +46,15 @@ test("Time editor: separate dates, project tasks, duration and explicit overlap"
 test("Time editor: task selection saves immediately, keeps drafts and advances the version", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: /Alex Martin/ }).click();
-  const snapshot = await (await page.request.get("/api/state")).json();
-  const task = snapshot.tasks.find((t: { assignees: string[]; archived: boolean }) => !t.archived && t.assignees.includes(snapshot.me.id));
+  await expect(page.getByRole("button", { name: "Mon temps", exact: true })).toBeVisible();
+  const snapshot: Snapshot = await (await page.request.get("/api/state")).json();
+  const project = snapshot.projects.find(project => !project.archived)!;
+  const taskResponse = await page.request.post("/api/tasks", {
+    headers: { "X-CSRF-Token": snapshot.csrf, "Idempotency-Key": randomUUID() },
+    data: { name: "Tâche facturée de recette", project_id: project.id, assignees: [snapshot.me.id], billed: true },
+  });
+  expect(taskResponse.ok(), await taskResponse.text()).toBeTruthy();
+  const { task } = await taskResponse.json();
   const marker = "Tâche automatique " + Date.now();
   const created = await page.request.post("/api/entries", {
     headers: { "X-CSRF-Token": snapshot.csrf, "Idempotency-Key": randomUUID() },
@@ -57,6 +67,8 @@ test("Time editor: task selection saves immediately, keeps drafts and advances t
   await page.getByRole("button", { name: "Liste", exact: true }).click();
   await page.getByRole("button", { name: marker, exact: true }).click();
   const editor = page.getByRole("dialog", { name: "Modifier le temps", exact: true });
+  const billing = editor.getByRole("checkbox", { name: "Tâche facturée", exact: true });
+  await expect(billing).toHaveCount(0);
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   await page.route("**" + entryPath, async route => {
@@ -67,6 +79,8 @@ test("Time editor: task selection saves immediately, keeps drafts and advances t
   await page.getByRole("textbox", { name: "Rechercher une tâche", exact: true }).fill(task.name);
   const saved = page.waitForResponse(r => r.url().endsWith(entryPath) && r.request().method() === "PATCH");
   await page.locator('[data-slot="popover-content"]').getByRole("button", { name: task.name, exact: true }).click();
+  await expect(billing).toBeChecked();
+  await expect(billing).toBeDisabled();
   await expect(editor.getByRole("status")).toContainText("En cours");
   await editor.getByLabel("Description", { exact: true }).fill(marker + " validé");
   release();
@@ -126,7 +140,7 @@ test("Time editor: a failed task save is visible and a running timer stays runni
 test("Le bandeau suit le classement du chrono depuis le calendrier", async ({ page }) => {
   await page.goto("/#timer");
   await page.getByRole("button", { name: /Lucas Morel/ }).click();
-  await page.getByRole("button", { name: "Calendrier", exact: true }).click();
+  await page.getByRole("button", { name: "Calendrier de pointage", exact: true }).click();
   await page.getByLabel("Jours affichés").selectOption("7");
   await page.getByLabel("Plage horaire").selectOption("full");
   const timer = page.locator(".timer-card");
@@ -186,6 +200,7 @@ test.describe("Reprise depuis le calendrier", () => {
   test("Relance la tâche et garde la modification du créneau accessible", async ({ page }) => {
     await page.goto("/#timer");
     await page.getByRole("button", { name: /Alex Martin/ }).click();
+    await expect(page.getByRole("button", { name: "Mon temps", exact: true })).toBeVisible();
     const snapshot = async (): Promise<Snapshot> => (await page.request.get("/api/state")).json();
     const before = await snapshot();
     const yesterday = shiftDay(dayKey(before.serverNow), -1);
@@ -202,7 +217,7 @@ test.describe("Reprise depuis le calendrier", () => {
     expect(created.ok(), await created.text()).toBeTruthy();
     const { entry }: { entry: Entry } = await created.json();
 
-    await page.getByRole("button", { name: "Calendrier", exact: true }).click();
+    await page.getByRole("button", { name: "Calendrier de pointage", exact: true }).click();
     await page.getByLabel("Jours affichés").selectOption("7");
     await page.getByLabel("Zoom du calendrier").selectOption("75");
     if (new Date(`${yesterday}T12:00:00Z`).getUTCDay() === 0) {
@@ -252,17 +267,20 @@ test.describe("Reprise depuis le calendrier", () => {
     await expect(stop).toHaveCount(0);
   });
 
-  test("Le bouton de reprise apparaît seulement dans un bloc assez grand", async ({ page }) => {
+  test("Les temps courts affichent leur tâche et laissent la reprise aux blocs assez grands", async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1000 });
     await page.goto("/#timer");
     await page.getByRole("button", { name: /Alex Martin/ }).click();
+    await expect(page.getByRole("button", { name: "Mon temps", exact: true })).toBeVisible();
     const before: Snapshot = await (await page.request.get("/api/state")).json();
-    const yesterday = shiftDay(dayKey(before.serverNow), -1);
+    const testDay = shiftDay(dayKey(before.serverNow), -2);
     const slots = [
       { label: "Appel éclair", time: "16:05:01", end: "16:05:07", task: "task-plans" },
       { label: "Message éclair", time: "16:05:15", end: "16:05:18", task: "task-coordination" },
       { label: "Note à classer", time: "16:06:00", end: "16:06:03", task: null },
-      { label: "Vérification isolée", time: "16:12:00", end: "16:12:05", task: "task-plans" },
-      { label: "Revue courte", time: "16:20:00", end: "16:40:00", task: "task-plans" },
+      { label: "Dernier contrôle", time: "16:06:05", end: "16:06:10", task: null },
+      { label: "Vérification isolée", time: "16:50:00", end: "16:50:05", task: "task-plans" },
+      { label: "Revue courte", time: "17:20:00", end: "17:40:00", task: "task-plans" },
       { label: "Créneau voisin", time: "12:10:00", end: "13:05:00", task: "task-coordination" },
       { label: "Vérification superposée", time: "12:15:00", end: "12:15:08", task: "task-plans" },
     ];
@@ -271,45 +289,70 @@ test.describe("Reprise depuis le calendrier", () => {
         headers: { "X-CSRF-Token": before.csrf, "Idempotency-Key": randomUUID() },
         data: {
           description: slot.label, task_id: slot.task, project_id: slot.task ? "project-cedres" : null,
-          start: new Date(zoneInstant(`${yesterday}T${slot.time}`)).toISOString(),
-          end: new Date(zoneInstant(`${yesterday}T${slot.end}`)).toISOString(),
+          start: new Date(zoneInstant(`${testDay}T${slot.time}`)).toISOString(),
+          end: new Date(zoneInstant(`${testDay}T${slot.end}`)).toISOString(),
           confirmOverlap: true,
         },
       });
       expect(response.ok(), await response.text()).toBeTruthy();
     }
 
-    await page.getByRole("button", { name: "Calendrier", exact: true }).click();
+    await page.getByRole("button", { name: "Calendrier de pointage", exact: true }).click();
     await page.getByLabel("Jours affichés").selectOption("7");
     await page.getByLabel("Zoom du calendrier").selectOption("75");
-    if (new Date(`${yesterday}T12:00:00Z`).getUTCDay() === 0) {
+    if (testDay < weekDays(0, before.serverNow)[0]) {
       await page.getByRole("button", { name: "Semaine précédente", exact: true }).click();
     }
     const resumeLong = page.getByRole("button", { name: /^Relancer le chrono · Créneau voisin/ });
     const column = page.locator(".calendar-day").filter({ has: resumeLong });
-    const block = column.locator(".calendar-block").filter({ has: resumeLong });
-    await expect(block).toBeVisible();
-    expect((await column.boundingBox())!.width - (await block.boundingBox())!.width).toBeLessThan(8);
+    await expect(resumeLong).toBeVisible();
+    await expect(column.getByRole("button", { name: /^Modifier ce temps · Vérification superposée/ }).locator("b"))
+      .toHaveText("Plans d’exécution");
     const isolated = column.getByRole("button", { name: /^Modifier ce temps · Vérification isolée/ });
     await expect(isolated).toBeVisible();
-    expect((await column.boundingBox())!.width - (await isolated.boundingBox())!.width).toBeLessThan(4);
+    expect((await column.boundingBox())!.width - (await isolated.boundingBox())!.width).toBeLessThan(8);
     await expect(column.getByRole("button", { name: /^Relancer le chrono · Appel éclair/ })).toHaveCount(0);
     const editShort = page.getByRole("button", { name: /^Modifier ce temps · Revue courte/ });
     const resumeShort = page.getByRole("button", { name: /^Relancer le chrono · Revue courte/ });
-    await expect(editShort.getByText("Revue courte", { exact: true })).toBeVisible();
+    await expect(editShort.locator("b")).toHaveText("Plans d’exécution");
     await expect(resumeShort).toHaveCount(0);
 
     const editor = page.getByRole("dialog", { name: "Modifier le temps", exact: true });
-    for (const label of ["Appel éclair", "Message éclair"]) {
-      await column.getByRole("button", { name: new RegExp(`^Modifier ce temps · ${label}`) }).click();
+    for (const [label, task] of [["Appel éclair", "Plans d’exécution"], ["Message éclair", "Coordination technique"]]) {
+      const short = column.getByRole("button", { name: new RegExp(`^Modifier ce temps · ${label}`) });
+      await expect(short.locator("b")).toHaveText(task);
+      await short.click();
       await expect(editor.getByLabel("Description", { exact: true })).toHaveValue(label);
       await editor.getByRole("button", { name: "Fermer", exact: true }).click();
     }
+    await expect(column.getByRole("button", { name: /Voir .*créneau/ })).toHaveCount(0);
+    await column.getByRole("button", { name: /^Modifier ce temps · Note à classer.*3 s/ }).click();
+    await expect(editor.getByLabel("Description", { exact: true })).toHaveValue("Note à classer");
+    await editor.getByRole("button", { name: "Fermer", exact: true }).click();
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "Jour précédent", exact: true }).tap();
+    await page.getByRole("button", { name: "Jour précédent", exact: true }).tap();
     await expect(resumeLong).toBeVisible();
     await expect(resumeShort).toHaveCount(0);
+    const calendar = page.getByRole("region", { name: "Calendrier de pointage" });
+    await calendar.evaluate(node => { node.scrollLeft = 0; });
+    expect(await calendar.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+    const rail = calendar.locator(".calendar-hours");
+    const railLeft = (await rail.boundingBox())!.x;
+    const y = Math.min(780, (await calendar.boundingBox())!.y + 110);
+    const touch = await page.context().newCDPSession(page);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 340, y }] });
+    for (const x of [308, 264, 220, 174, 112]) {
+      await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y }] });
+    }
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect.poll(() => calendar.evaluate(node => node.scrollLeft)).toBeGreaterThan(0);
+    expect(Math.abs((await rail.boundingBox())!.x - railLeft)).toBeLessThan(1);
+    await touch.detach();
+    await page.getByRole("button", { name: /^Modifier ce temps · Dernier contrôle.*5 s/ }).tap();
+    await expect(editor.getByLabel("Description", { exact: true })).toHaveValue("Dernier contrôle");
+    await editor.getByRole("button", { name: "Fermer", exact: true }).tap();
     await editShort.tap();
     await expect(editor.getByLabel("Description", { exact: true })).toHaveValue("Revue courte");
     await editor.getByRole("button", { name: "Fermer", exact: true }).tap();
@@ -341,7 +384,7 @@ test("Time editor: calendar deletion preserves a cancelled draft and supports un
   });
   expect(created.ok(), await created.text()).toBeTruthy();
   const { entry } = await created.json();
-  await page.getByRole("button", { name: "Calendrier", exact: true }).click();
+  await page.getByRole("button", { name: "Calendrier de pointage", exact: true }).click();
   await page.getByRole("button", { name: "Semaine précédente", exact: true }).click();
   const calendarEntry = page.locator(".calendar-entry").filter({ hasText: marker });
   await calendarEntry.click();

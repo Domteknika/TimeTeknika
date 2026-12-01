@@ -131,6 +131,11 @@ test('Vue horaire : préférence personnelle persistante et validation 7 h–18 
   assert.equal((await emma.request('/api/preferences','PATCH',{calendarFit:false,calendarZoom:150})).status,200);
   assert.equal((await other.request('/api/state')).data.me.preferences.calendarFit,false);
   assert.equal((await emma.request('/api/preferences','PATCH',{calendarFit:'oui'})).status,400);
+  assert.equal((await emma.request('/api/preferences','PATCH',{calendarOverviewPosition:'above'})).status,200);
+  assert.equal((await other.request('/api/state')).data.me.preferences.calendarOverviewPosition,'above');
+  assert.equal((await alex.request('/api/state')).data.me.preferences.calendarOverviewPosition,undefined);
+  assert.equal((await emma.request('/api/preferences','PATCH',{calendarOverviewPosition:'left'})).status,400);
+  assert.equal((await other.request('/api/state')).data.me.preferences.calendarOverviewPosition,'above');
 });
 
 test('Chrono oublié : corriger la fin arrête le chrono et actualise le solde dans une autre session',async t=>{
@@ -249,6 +254,44 @@ test('Rapports : privacy côté serveur et cumuls exacts de deux personnes sur u
   const full=(await alex.request('/api/reports','POST',filter)).data;assert.equal(full.total,12600);assert.equal(full.groups.length,2);
   const personal=(await emma.request('/api/reports','POST',filter)).data;assert.equal(personal.total,3600);assert.equal(personal.groups.length,1);
   assert.equal((await emma.request('/api/reports','POST',{...filter,person:'demo-lucas'})).data.total,0);
+});
+test('Suivi Softcar : droits, temps arrêtés et limites de mois et de semaine en Suisse', async t => {
+  const { client } = await fixture(t);
+  const [alex, emma, lucas, anonymous] = await Promise.all(['demo-alex', 'demo-emma', 'demo-lucas', undefined].map(client));
+  const route = month => '/api/softcar-progress?month=' + month;
+  assert.equal((await anonymous.request(route('2026-11'))).status, 401);
+  assert.equal((await emma.request(route('2026-11'))).status, 403);
+  assert.equal((await alex.request(route('2026-13'))).status, 400);
+  assert.equal((await alex.request(route('2026-11'))).data.progress, null);
+
+  const { client: softcar } = (await alex.request('/api/clients', 'POST', { name: 'SOFTCAR' })).data;
+  const { project } = (await alex.request('/api/projects', 'POST', { name: 'Projet Softcar', client_id: softcar.id })).data;
+  async function add(person, start, end, projectId = project.id) {
+    const response = await person.request('/api/entries', 'POST', manual({ task_id: null, project_id: projectId, start, end }));
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    return response.data.entry;
+  }
+  await add(emma, '2026-10-31T22:30:00Z', '2026-10-31T23:30:00Z');
+  await add(lucas, '2026-11-01T22:30:00Z', '2026-11-01T23:30:00Z');
+  await add(emma, '2026-11-02T09:00:00Z', '2026-11-02T11:00:00Z');
+  await add(emma, '2026-11-02T12:00:00Z', '2026-11-02T14:00:00Z', 'project-cedres');
+  const removed = await add(lucas, '2026-11-04T09:00:00Z', '2026-11-04T10:00:00Z');
+  assert.equal((await lucas.request('/api/entries/' + removed.id, 'DELETE', { version: removed.version })).status, 200);
+  assert.equal((await alex.request('/api/projects/' + project.id, 'PATCH', { version: project.version, archived: true })).status, 200);
+
+  const october = (await alex.request(route('2026-10'))).data.progress;
+  const november = (await alex.request(route('2026-11'))).data.progress;
+  assert.equal(october.totalSeconds, 1800);
+  assert.equal(november.totalSeconds, 12600);
+  assert.deepEqual(november.weeks.slice(0, 2).map(({ startDate, endDate, seconds }) => [startDate, endDate, seconds]), [
+    ['2026-11-01', '2026-11-01', 3600], ['2026-11-02', '2026-11-08', 9000],
+  ]);
+  assert.equal(november.weeks[0].targetMinutes, 0);
+  for (const month of [october, november]) {
+    assert.equal(month.targetMinutes, 430 * 60);
+    assert.equal(month.weeks.reduce((sum, week) => sum + week.targetMinutes, 0), month.targetMinutes);
+    assert.equal(month.weeks.at(-1).cumulativeTargetMinutes, month.targetMinutes);
+  }
 });
 test('Préférences calendrier, objectif et graphiques : propres à la personne, partagées entre ses sessions et validées',async t=>{
   const {client}=await fixture(t),emma=await client('demo-emma'),otherEmma=await client('demo-emma'),lucas=await client('demo-lucas');

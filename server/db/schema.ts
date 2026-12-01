@@ -69,6 +69,19 @@ export const holidays = pgTable('holidays', {
   check('holidays_kind_check', sql`${table.kind} IN ('holiday', 'closure')`),
 ]);
 
+export const calendarEvents = pgTable('calendar_events', {
+  id: text('id').primaryKey(),
+  title: text('title').notNull(),
+  start_date: text('start_date').notNull(),
+  end_date: text('end_date').notNull(),
+  start_time: text('start_time'),
+  created_by: text('created_by').notNull().references(() => users.id, { onDelete: 'no action' }),
+  version: integer('version').notNull().default(1),
+}, table => [
+  check('calendar_events_period_check', sql`${table.end_date} >= ${table.start_date}`),
+  index('calendar_events_period').on(table.start_date, table.end_date),
+]);
+
 export const sessions = pgTable('sessions', {
   token: text('token').primaryKey(), // SHA-256 digest of the session cookie.
   user_id: text('user_id').notNull().references(() => users.id, { onDelete: 'no action' }),
@@ -109,6 +122,7 @@ export const tasks = pgTable('tasks', {
   description: text('description').notNull().default(''),
   status: text('status', { enum: ['todo', 'doing', 'done'] }).notNull().default('todo'),
   archived: boolean('archived').notNull().default(false),
+  billed: boolean('billed').notNull().default(false),
   version: integer('version').notNull().default(1),
   created_by: text('created_by').notNull().references(() => users.id, { onDelete: 'no action' }),
 }, table => [

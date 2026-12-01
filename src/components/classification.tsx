@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { useWorkspace } from "@/lib/app-context";
 import { normalize } from "@/lib/time";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
   Popover,
@@ -19,6 +20,7 @@ export function Classification({
   originalTaskId,
   disabled = false,
   showLabels = false,
+  showBillingStatus = false,
 }: {
   taskId: string;
   projectId: string;
@@ -27,6 +29,7 @@ export function Classification({
   originalTaskId?: string | null;
   disabled?: boolean;
   showLabels?: boolean;
+  showBillingStatus?: boolean;
 }) {
   const { state, preference } = useWorkspace();
   const [open, setOpen] = useState(false),
@@ -85,7 +88,7 @@ export function Classification({
     return recent;
   }, [open, query, tasksByProject, state]);
   return (
-    <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+    <div className="classification grid min-w-0 items-start gap-3 sm:grid-cols-2">
       <div className="grid min-w-0 gap-2">
       {showLabels && <label htmlFor={id + "-project"} className="text-sm font-medium">Projet</label>}
       <Choice
@@ -245,6 +248,12 @@ export function Classification({
           )}
         </PopoverContent>
       </Popover>
+      {showBillingStatus && selected && (
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={Boolean(selected.billed)} disabled className="disabled:cursor-default disabled:opacity-100" />
+          Tâche facturée
+        </label>
+      )}
       </div>
     </div>
   );

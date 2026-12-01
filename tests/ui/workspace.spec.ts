@@ -14,6 +14,29 @@ test("L’objectif hebdomadaire accepte 32.8 heures", async ({ page }) => {
   await expect(page.getByLabel("Résumé de mon temps")).toContainText("/ 32:48");
 });
 
+test("La position des compteurs choisie dans le profil est enregistrée", async ({ page }) => {
+  await page.goto("/#settings");
+  await page.getByRole("button", { name: /Alex Martin/ }).click();
+  const position = page.getByRole("combobox", { name: /Position des compteurs/ });
+  await expect(position).toHaveValue("below");
+  await position.selectOption("above");
+  await expect(position).toHaveValue("above");
+  await page.getByRole("button", { name: "Mon temps", exact: true }).click();
+  await page.getByRole("button", { name: "Calendrier de pointage", exact: true }).click();
+  const calendar = page.getByRole("region", { name: "Calendrier de pointage" });
+  const summary = page.getByLabel("Résumé de mon temps");
+  const billing = page.getByRole("region", { name: /Objectif de facturation/ });
+  await expect.poll(async () => (await (await page.request.get("/api/state")).json()).me.preferences.timerView).toBe("calendar");
+  await page.reload();
+  await expect(calendar).toBeVisible();
+  await expect(billing).toBeVisible();
+  expect((await summary.boundingBox())!.y).toBeLessThan((await billing.boundingBox())!.y);
+  expect((await billing.boundingBox())!.y).toBeLessThan((await calendar.boundingBox())!.y);
+  await page.getByRole("button", { name: "Mon profil", exact: true }).click();
+  await position.selectOption("below");
+  await expect(position).toHaveValue("below");
+});
+
 test("Le menu du chrono permet de créer et sélectionner une tâche", async ({ page }) => {
   await page.goto("/#timer");
   await page.getByRole("button", { name: /Emma Laurent/ }).click();
@@ -66,7 +89,7 @@ test.describe("Calendrier mobile", () => {
   test("Affiche aujourd’hui, puis permet de naviguer jour par jour", async ({ page }, testInfo) => {
     await page.goto("/#timer");
     await page.getByRole("button", { name: /Alex Martin/ }).tap();
-    await page.getByRole("button", { name: "Calendrier", exact: true }).tap();
+    await page.getByRole("button", { name: "Calendrier de pointage", exact: true }).tap();
     const { serverNow } = await (await page.request.get("/api/state")).json();
     const today = dayKey(serverNow);
     const previous = page.getByRole("button", { name: "Jour précédent", exact: true });
@@ -76,7 +99,9 @@ test.describe("Calendrier mobile", () => {
     await expect(day).toHaveClass(/\btoday\b/);
     await expect(page.getByText(prettyDay(today), { exact: true })).toBeVisible();
     await expect(page.getByLabel("Jours affichés")).toHaveCount(0);
-    expect(await page.locator(".calendar-scroll").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const calendar = page.getByRole("region", { name: "Calendrier de pointage" });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect((await calendar.boundingBox())!.height).toBeGreaterThan(550);
     await page.locator(".calendar-grid").screenshot({ path: testInfo.outputPath("calendrier-mobile.png") });
     await previous.tap();
     await expect(page.getByText(prettyDay(shiftDay(today, -1)), { exact: true })).toBeVisible();
@@ -171,7 +196,11 @@ test("React workspace: timer, catalog, exports, calendar, mobile and permissions
   ).toBeVisible();
   const savedTimes = (await (await page.request.get("/api/state")).json()).entries.find((e: {id:string}) => e.id === originalTimes.id);
   expect([savedTimes.start, savedTimes.end]).toEqual([originalTimes.start, originalTimes.end]);
-  await page.getByRole("button", { name: "Calendrier", exact: true }).click();
+  await page.getByRole("button", { name: "Calendrier de pointage", exact: true }).click();
+  const calendar = page.getByRole("region", { name: "Calendrier de pointage" });
+  const calendarBox = (await calendar.boundingBox())!;
+  expect(calendarBox.height).toBeGreaterThan(750);
+  expect(calendarBox.y).toBeLessThan((await page.getByLabel("Résumé de mon temps").boundingBox())!.y);
   await expect(page.getByLabel("Jours affichés")).toBeVisible();
   await page.getByLabel("Jours affichés").selectOption("7");
   await expect(page.locator(".calendar-day-head")).toHaveCount(7);

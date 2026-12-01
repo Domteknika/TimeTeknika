@@ -18,6 +18,7 @@ export interface Preferences {
   calendarZoom?: number;
   calendarRange?: "full" | "workday" | "extended";
   calendarFit?: boolean;
+  calendarOverviewPosition?: "above" | "below";
   reportChart?: "columns" | "line" | "pie" | "bars";
   taskProjects?: Record<string, { pinned?: boolean; collapsed?: boolean }>;
 }
@@ -45,7 +46,18 @@ export interface Task extends Client {
   project_id: string;
   description: string;
   archived: number;
+  billed: number;
   assignees: string[];
+}
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  start_date: string;
+  end_date: string;
+  start_time: string | null;
+  created_by: string;
+  author: string;
+  version: number;
 }
 export interface Entry {
   id: string;

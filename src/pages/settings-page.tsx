@@ -57,14 +57,36 @@ export function SettingsPage() {
     [showRemoved, setShowRemoved] = useState(false),
     [rolePerson, setRolePerson] = useState<Person | null>(null),
     [journal, setJournal] = useState(false);
+  const [savingOverview, setSavingOverview] = useState(false);
   const pref = state.me.preferences;
+  const overviewLabel = canViewTeam(state.me.role) ? "Position des compteurs et de la jauge de facturation" : "Position des compteurs";
   const hasWorkSchedule = Boolean(state.workTime?.schedules.length);
+  async function changeOverviewPosition(value: string) {
+    setSavingOverview(true);
+    try {
+      await preference({ calendarOverviewPosition: value === "above" ? "above" : "below" });
+      toast.success("Position enregistrée.");
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setSavingOverview(false);
+    }
+  }
   return (
     <>
       <PageHeading
         title="Un espace qui vous ressemble."
         description="Vos préférences, votre compte et les réglages de l’équipe."
       />
+      <Card className="flex-row flex-wrap items-center justify-between gap-x-5 gap-y-3 px-5 py-4">
+        <div>
+          <h2 className="text-base font-semibold">Affichage de Mon temps</h2>
+          <p className="text-sm text-muted-foreground">{overviewLabel}</p>
+        </div>
+        <NativeSelect label={overviewLabel} value={pref.calendarOverviewPosition ?? "below"}
+          disabled={savingOverview} onChange={value => void changeOverviewPosition(value)}
+          options={[["above", "Au-dessus du calendrier"], ["below", "En dessous du calendrier"]]} />
+      </Card>
       <div className="settings-grid">
         <Card className="p-6">
           <h2 className="text-lg font-semibold">Mon temps de travail</h2>

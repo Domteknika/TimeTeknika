@@ -44,7 +44,7 @@ test('PostgreSQL : migrations, types et invariants du schéma Drizzle', async t 
     assert.deepEqual(tables.rows.map(row => row.tablename), expected);
     await migrate(db, { migrationsFolder });
     const applied = await pg.query('SELECT count(*)::integer AS count FROM drizzle.__drizzle_migrations');
-    assert.equal(applied.rows[0].count, 3);
+    assert.equal(applied.rows[0].count, 4);
   });
 
   const preferences = { weeklyTargetMinutes: 2400, taskProjects: { 'project-a': { pinned: true } }, calendarFit: false };

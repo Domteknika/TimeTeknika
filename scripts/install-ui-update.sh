@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Update React and its compatible HTTP API on the existing PostgreSQL application.
+# Update the React interface on the existing PostgreSQL application.
 # The previous image and the same database are retained for rollback.
 set -Eeuo pipefail
 umask 077
 root=/opt/timeteknika
-version=2026.11.25-postgres-7
+version=2026.11.30-postgres-12
 [[ $EUID == 0 && $# == 1 ]] || { echo 'Utiliser sudo bash scripts/install-ui-update.sh DOSSIER_LIVRAISON.' >&2; exit 1; }
 # sudo has already authenticated through its controlling terminal. Docker's
 # interactive stdin must not retain that terminal while output is redirected.
@@ -25,7 +25,7 @@ mkdir -m 700 "$stage"
 compose=(docker compose --project-directory "$root" --project-name "$COMPOSE_PROJECT_NAME" --env-file "$root/.env" --env-file "$root/.env.postgres" -f "$root/compose.yaml" -f "$root/compose.override.yaml")
 health() { curl -fsS --max-time 5 http://127.0.0.1:4310/health | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["status"]=="ok"; print(r["version"])'; }
 previous=$(health)
-[[ "$previous" == 2026.11.19-postgres-5 || "$previous" == 2026.11.23-postgres-6 ]] || { echo 'Version source inattendue ; aucune mise à jour.' >&2; exit 1; }
+[[ "$previous" == 2026.11.30-postgres-11 ]] || { echo 'Version source inattendue. Mise à jour arrêtée.' >&2; exit 1; }
 container=$("${compose[@]}" ps -q teknika)
 [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
 metadata=$(docker inspect "$container" | python3 -c '
@@ -44,32 +44,48 @@ network=${metadata#*$'\n'}
 [[ "$old_image" =~ ^sha256:[a-f0-9]{64}$ ]]
 (cd "$root" && sha256sum --quiet -c scripts/release-files.sha256)
 
-# Allow the reviewed API files. Dependencies and database migrations must match the installed release.
+# Keep the deployed bytes for files outside the interface update. The Windows
+# checkout can have different line endings, including in legacy public assets.
 python3 - "$source_stage" "$stage" "$root" "$version" <<'PY'
 import hashlib,json,os,pathlib,re,sys
 source,target,current=map(pathlib.Path,sys.argv[1:4])
 new=json.loads((source/'scripts/release-manifest.json').read_text())
 old=json.loads((current/'scripts/release-manifest.json').read_text())
 roots={'Dockerfile','.dockerignore','package.json','pnpm-lock.yaml','tsconfig.json','tsconfig.db.json','drizzle.config.ts','vite.config.ts','index.html','components.json','deploy/compose.postgres.yaml'}
+changed={
+    'public/release.js','scripts/install-ui-update.sh','src/index.css',
+    'src/lib/calendar-layout.ts','src/pages/time-page.tsx',
+}
 def allowed(name):
     return name in roots or (bool(re.fullmatch(r'(server|public|scripts|src|web-assets|drizzle|dist/web)/[a-zA-Z0-9_./-]+',name)) and all(p and not p.startswith('.') for p in name.split('/')))
-def protected(name):
-    if name in {'server/index.mjs','server/domain.mjs','server/exports.mjs','server/store.mjs','server/async-store.mjs'}:
-        return False
-    return name in {'pnpm-lock.yaml','scripts/backup-postgres.sh','deploy/compose.postgres.yaml'} or name.startswith(('server/','drizzle/')) or (name.startswith('public/') and name!='public/release.js')
-def dependencies(root):
-    data=json.loads((root/'package.json').read_text()); data.pop('scripts',None); return data
-assert dependencies(source)==dependencies(current), 'Modification des dépendances refusée'
-assert new['version']==sys.argv[4] and new['frontend']=='react'
-assert {k:v for k,v in old['files'].items() if protected(k)}=={k:v for k,v in new['files'].items() if protected(k)}, 'Modification hors interface refusée'
-assert {'dist/web/index.html','public/release.js'}<=new['files'].keys()
-for name in [*new['files'],'scripts/release-manifest.json','scripts/release-files.sha256']:
-    assert allowed(name), 'Chemin non autorisé'
-    path=source/name
+def unchanged(name):
+    return name not in changed and not name.startswith('dist/web/')
+def digest(body):
+    return hashlib.sha256(body).hexdigest()
+def read(root,name):
+    path=root/name
     assert path.is_file() and not any(p.is_symlink() for p in [path,*path.parents]), 'Lien interdit'
-    body=path.read_bytes()
-    if name in new['files']: assert hashlib.sha256(body).hexdigest()==new['files'][name], 'Empreinte incorrecte'
+    return path.read_bytes()
+assert new['format']==2 and new['version']==sys.argv[4] and new['frontend']=='react'
+assert old['version']=='2026.11.30-postgres-11' and old['frontend']=='react'
+assert {k for k in old['files'] if unchanged(k)}=={k for k in new['files'] if unchanged(k)}, 'Périmètre de mise à jour incorrect'
+assert changed | {'dist/web/index.html'} <= new['files'].keys(), 'Livraison React incomplète'
+files={}
+for name,expected in new['files'].items():
+    assert allowed(name), 'Chemin non autorisé'
+    body=read(source,name)
+    assert digest(body)==expected, 'Empreinte de livraison incorrecte'
+    if unchanged(name):
+        body=read(current,name)
+        assert digest(body)==old['files'][name], 'Empreinte de l’installation incorrecte'
+    files[name]=digest(body)
     out=target/name; out.parent.mkdir(parents=True,exist_ok=True); out.write_bytes(body); out.chmod(0o644)
+manifest=target/'scripts/release-manifest.json'
+manifest.write_text(json.dumps({**new,'files':files},indent=2)+'\n',encoding='utf8')
+manifest.chmod(0o644)
+checks=target/'scripts/release-files.sha256'
+checks.write_text(''.join(f'{value}  {name}\n' for name,value in [*files.items(),('scripts/release-manifest.json',digest(manifest.read_bytes()))]),encoding='utf8')
+checks.chmod(0o644)
 for directory,children,_ in os.walk(target):
     for child in children: os.chmod(os.path.join(directory,child),0o755)
 PY
@@ -116,11 +132,9 @@ cat > "$state/Dockerfile.ui" <<EOF
 FROM $base_tag
 USER root
 COPY --chown=node:node dist/web /app/dist/web
-COPY --chown=node:node server /app/server
-COPY --chown=node:node package.json /app/package.json
 COPY --chown=node:node public/release.js /app/public/release.js
 COPY --chown=node:node scripts /app/scripts
-RUN find /app/dist/web /app/scripts /app/server -type d -exec chmod 755 {} + && find /app/dist/web /app/scripts /app/server -type f -exec chmod 644 {} + && chmod 644 /app/public/release.js
+RUN find /app/dist/web /app/scripts -type d -exec chmod 755 {} + && find /app/dist/web /app/scripts -type f -exec chmod 644 {} + && chmod 644 /app/public/release.js
 USER node
 EOF
 echo 'Construction de l’interface, service actuel disponible…'

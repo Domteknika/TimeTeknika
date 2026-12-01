@@ -14,11 +14,16 @@ export async function workTimeSnapshot(store, userId) {
   return { schedules: schedules.map(toSchedule), leaves: leaves.map(toLeave), holidays };
 }
 
-export async function teamLeaveMonth(store, month, includeRest = false) {
+function monthBounds(month) {
   const from = month + '-01';
   if (!validWorkDate(from)) fail(400, 'Choisissez un mois au format AAAA-MM.');
   const [year, index] = month.split('-').map(Number);
   const to = new Date(Date.UTC(year, index, 0)).toISOString().slice(0, 10);
+  return { from, to };
+}
+
+export async function teamLeaveMonth(store, month, includeRest = false) {
+  const { from, to } = monthBounds(month);
   const [rows, schedules] = await Promise.all([store.all(`
     SELECT l.id,l.user_id,l.start_date,l.end_date,l.start_part,l.end_part,l.exclusions,l.version,u.name,u.color
     FROM leaves l JOIN users u ON u.id=l.user_id
@@ -144,4 +149,38 @@ export async function changeHoliday(store, user, method, holidayId, data) {
   else await store.run('INSERT INTO holidays(id,date,name,kind) VALUES (?,?,?,?)', holiday.id, date, name, kind);
   await store.audit(user, 'holiday', holiday.id, before ? 'update' : 'create', before || null, holiday);
   return { holiday };
+}
+
+export async function teamCalendarEvents(store, month) {
+  const { from, to } = monthBounds(month);
+  return store.all(`SELECT e.*,u.name AS author FROM calendar_events e JOIN users u ON u.id=e.created_by
+    WHERE e.start_date<=? AND e.end_date>=? ORDER BY e.start_date,e.start_time,e.title,e.id`, to, from);
+}
+
+export async function changeCalendarEvent(store, user, method, eventId, data) {
+  const before = eventId ? await store.one('SELECT * FROM calendar_events WHERE id=?', eventId) : null;
+  if (eventId && !before) fail(404, 'Événement introuvable.');
+  if (before) {
+    if (before.created_by !== user.id && !['admin', 'manager'].includes(user.role)) fail(403, 'Cet événement a été créé par une autre personne.');
+    checkVersion(before, data.version);
+  }
+  if (method === 'DELETE') {
+    await store.run('DELETE FROM calendar_events WHERE id=?', eventId);
+    await store.audit(user, 'calendar_event', eventId, 'delete', before, null, before.created_by);
+    return { ok: true };
+  }
+  const title = text(data.title ?? before?.title, 'Titre', 100);
+  const start_date = data.start_date ?? before?.start_date;
+  const end_date = data.end_date ?? before?.end_date ?? start_date;
+  const start_time = 'start_time' in data ? data.start_time : before?.start_time ?? null;
+  if (!validWorkDate(start_date) || !validWorkDate(end_date) || end_date < start_date ||
+    Date.parse(end_date) - Date.parse(start_date) > 365 * 86400000) fail(400, 'Choisissez une période de 1 à 366 jours.');
+  if (start_time !== null && (typeof start_time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(start_time))) fail(400, 'Heure de début invalide.');
+  const event = { id: eventId ?? id(), title, start_date, end_date, start_time, created_by: before?.created_by ?? user.id, version: (before?.version ?? 0) + 1 };
+  if (before) await store.run('UPDATE calendar_events SET title=?,start_date=?,end_date=?,start_time=?,version=? WHERE id=?',
+    title, start_date, end_date, start_time, event.version, event.id);
+  else await store.run('INSERT INTO calendar_events(id,title,start_date,end_date,start_time,created_by) VALUES (?,?,?,?,?,?)',
+    event.id, title, start_date, end_date, start_time, event.created_by);
+  await store.audit(user, 'calendar_event', event.id, before ? 'update' : 'create', before, event, event.created_by);
+  return { event };
 }

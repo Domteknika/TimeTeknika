@@ -22,6 +22,13 @@
       "when": 1795017061572,
       "tag": "0002_work_schedules_and_leave",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796026940351,
+      "tag": "0003_billing_and_calendar_events",
+      "breakpoints": true
     }
   ]
 }

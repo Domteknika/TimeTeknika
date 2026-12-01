@@ -4,7 +4,7 @@ import { Pencil, Plus } from "lucide-react";
 import { useWorkspace } from "@/lib/app-context";
 import { dayKey, duration, midnight, prettyDay, shiftDay, zoneInstant } from "@/lib/time";
 import { emptyWorkTime, readWorkMinutes, workDaysLabel, workMinutesLabel } from "@/lib/work-time";
-import type { Entry } from "@/lib/types";
+import type { CalendarEvent, Entry } from "@/lib/types";
 import {
   distributeWeeklyTarget, partLabels, scheduleOn, splitWorkDay, weekdayNames, workCalendar,
   type DayPart, type Holiday, type Leave, type WorkDay, type WorkSchedule,
@@ -334,6 +334,46 @@ export function HolidayEditor({ holiday, initialKind = "holiday", date, onClose,
           </Field>}
           <Field label="Nom"><Input name="name" defaultValue={holiday?.name} required maxLength={100} /></Field>
           {holiday && <NativeSelect label="Type" options={holidayOptions} value={kind} onChange={(value) => setKind(value as Holiday["kind"])} />}
+        </AsyncForm>
+      )}
+    </Modal>
+  );
+}
+
+export function CalendarEventEditor({ event, date, onClose, onSaved }: {
+  event?: CalendarEvent; date: string; onClose: () => void; onSaved: (date: string) => void;
+}) {
+  const { mutate } = useWorkspace();
+  const [deleting, setDeleting] = useState(false);
+  const path = event ? "/api/calendar-events/" + event.id : "/api/calendar-events";
+  return (
+    <Modal title={event ? "Modifier l’événement" : "Ajouter un événement"} onClose={onClose}
+      description="Visible par l’équipe. Aucun effet sur les compteurs d’heures ou de congés.">
+      {deleting && event ? (
+        <AsyncForm destructive submitLabel="Retirer l’événement" onCancel={() => setDeleting(false)} onSubmit={async () => {
+          await mutate(path, "DELETE", { version: event.version }, "Événement retiré.");
+          onClose();
+        }}>
+          <p className="text-sm">Retirer « {event.title} » du calendrier partagé ?</p>
+        </AsyncForm>
+      ) : (
+        <AsyncForm submitLabel="Enregistrer l’événement" onCancel={onClose} actions={event &&
+          <Button type="button" variant="ghost" className="text-destructive" onClick={() => setDeleting(true)}>Retirer</Button>}
+          onSubmit={async data => {
+            const start = String(data.get("start_date"));
+            await mutate(path, event ? "PATCH" : "POST", {
+              title: data.get("title"), start_date: start, end_date: data.get("end_date") || start,
+              start_time: data.get("start_time") || null, version: event?.version,
+            }, "Événement enregistré.");
+            onSaved(start);
+          }}>
+          <Field label="Titre"><Input name="title" defaultValue={event?.title} maxLength={100} required /></Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Date de début"><Input name="start_date" type="date" defaultValue={event?.start_date ?? date} {...dateProps} /></Field>
+            <Field label="Date de fin (facultatif)"><Input name="end_date" type="date" defaultValue={event?.end_date}
+              min={dateProps.min} max={dateProps.max} /></Field>
+          </div>
+          <Field label="Heure de début (facultatif)"><Input name="start_time" type="time" defaultValue={event?.start_time ?? ""} /></Field>
         </AsyncForm>
       )}
     </Modal>

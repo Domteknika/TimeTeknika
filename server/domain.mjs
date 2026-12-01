@@ -1,3 +1,5 @@
+import { validWorkDate, weekday } from '../public/work-schedule.js';
+
 export class AppError extends Error {
   constructor(status, message, code = 'invalid_request', details) {
     super(message); Object.assign(this, { status, code, details });
@@ -43,6 +45,48 @@ export function nextDate(date) {
   if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== date) fail(400, 'Date inexistante.');
   return new Date(day.getTime() + 86400000).toISOString().slice(0, 10);
 }
+
+export async function billingProgress(store, month, legacySoftcar = false) {
+  const first = month + '-01';
+  if (!validWorkDate(first)) fail(400, 'Choisissez un mois au format AAAA-MM.');
+  const [year, monthNumber] = month.split('-').map(Number);
+  const end = new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10);
+  const client = legacySoftcar ? await store.one('SELECT id FROM clients WHERE LOWER(name)=?', 'softcar') : null;
+  if (legacySoftcar && !client) return null;
+  const classification = legacySoftcar
+    ? 'JOIN projects p ON p.id=e.project_id WHERE p.client_id=?'
+    : 'JOIN tasks t ON t.id=e.task_id WHERE t.billed=true';
+  const entries = await store.all(`SELECT e.start, e."end" FROM entries e ${classification}
+    AND e.deleted=false AND e.start<? AND e."end">?`,
+  ...(client ? [client.id] : []), midnight(end), midnight(first));
+  const targetMinutes = 430 * 60;
+  const weeks = [];
+  let startDate = first, workdays = 0;
+  for (let day = first; day < end; day = nextDate(day)) {
+    if (weekday(day) < 5) workdays++;
+    const next = nextDate(day);
+    if (weekday(next) !== 0 && next !== end) continue;
+    const from = midnight(startDate), to = midnight(next);
+    const recorded = entries.reduce((sum, entry) => sum + seconds(entry, 0, from, to), 0);
+    if (workdays || recorded) weeks.push({ startDate, endDate: day, workdays, seconds: recorded });
+    startDate = next;
+    workdays = 0;
+  }
+  const monthWorkdays = weeks.reduce((sum, week) => sum + week.workdays, 0);
+  let cumulativeWorkdays = 0, cumulativeTarget = 0;
+  return {
+    targetMinutes,
+    totalSeconds: weeks.reduce((sum, week) => sum + week.seconds, 0),
+    weeks: weeks.map(({ workdays, ...week }) => {
+      cumulativeWorkdays += workdays;
+      const nextTarget = Math.round(targetMinutes * cumulativeWorkdays / monthWorkdays);
+      const target = nextTarget - cumulativeTarget;
+      cumulativeTarget = nextTarget;
+      return { ...week, targetMinutes: target, cumulativeTargetMinutes: cumulativeTarget };
+    }),
+  };
+}
+
 export const searchText = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('fr');
 export function report(entries, filters, lookups, now = Date.now()) {
   const { clients, projects, tasks, users } = lookups;
